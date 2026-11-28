@@ -134,6 +134,16 @@ async def create_study_guide_doc(
 
     return DocResult(doc_id=doc_id, doc_url=doc_url, title=doc_title)
 
+# ── Simple Explanation (create_study_guide_doc) ───────────────────────────────
+# 1. Creates a blank Google Doc inside the "Classroom AI Study Guides" folder.
+# 2. Inserts all slide explanations + the Master Summary text into the Doc.
+# 3. For each slide PNG: temporarily uploads it to Drive, makes it briefly
+#    readable so Google Docs can embed it, and deletes the temp PNG right away.
+# 4. If anything crashes mid-way, deletes the half-built Doc so it won't
+#    break duplicate detection.
+# 5. Only at the very end, stamps the hidden `appProperties` sticky notes
+#    (`created_by_app`, `source_pdf_id`) and returns the Doc's URL.
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Step 1: Create Empty Doc

@@ -127,6 +127,16 @@ async def explain_slides(pdf_result: PDFReadResult) -> ExplainSlidesResult:
         master_summary=master_summary,
     )
 
+# ── Simple Explanation (explain_slides) ───────────────────────────────────────
+# 1. Level 1 (`_build_deck_overview`): Sends a short snippet of every slide to
+#    the AI in 1 call so it understands the big picture of the whole lecture.
+# 2. Level 2 (`_explain_all_slides`): Explains slides in batches of 5 (to stay
+#    within rate limits). For diagram/sparse slides, sends the slide PNG too.
+#    Each slide gets: plain-English explanation, real-world analogy, key terms.
+# 3. Guardrail (`_verify_completeness`): Checks no slide was skipped; retries
+#    any missing slides once.
+# 4. Level 3 (`_build_master_summary`): Writes the final exam summary + takeaways.
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Level 1 — Deck Overview

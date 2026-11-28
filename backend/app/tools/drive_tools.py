@@ -30,6 +30,9 @@ Why Google Drive appProperties?
     can't accidentally see or delete them from Drive UI.
   • This gives us duplicate detection + history without any database!
   • Query syntax: appProperties has { key='X' and value='Y' }
+
+  import httpx makes python send  web request
+  
 """
 
 import httpx
@@ -105,6 +108,17 @@ async def find_existing_study_guide(
         created_time=f.get("createdTime", ""),
     )
 
+# ── Simple Explanation (find_existing_study_guide) ────────────────────────────
+# 1. Takes the PDF's ID and the user's Google login token (oauth_token).
+# 2. Builds a Drive search rule: find a non-trashed file with our hidden
+#    sticky notes (created_by_app + source_pdf_id == this PDF).
+# 3. Opens a temporary web client (`httpx.AsyncClient`) and sends a GET
+#    request to Google Drive's /files API with our token + search rule.
+# 4. `_check_response` stops right away if Google returns an error.
+# 5. If Google finds a matching Study Guide Doc, packs its ID, link, and title
+#    into a `StudyGuideRef` struct and returns it (so we skip calling the AI!).
+# 6. If nothing is found, returns `None`.
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Tool: list_study_guides
@@ -162,6 +176,15 @@ async def list_study_guides(
 
     return guides
 
+# ── Simple Explanation (list_study_guides) ────────────────────────────────────
+# 1. Used ONLY for the Chrome Extension's History Panel (not the AI pipeline).
+# 2. Sends a Drive search (`query`) asking for ALL non-trashed files that have
+#    our app's sticky note (`created_by_app == classroom_slide_explainer`),
+#    newest first (up to 100 files).
+# 3. Converts each file from Google's reply into a `StudyGuideRef` struct.
+# 4. If the user typed something in the search bar (`search_query`), filters
+#    the list in Python to keep only matching titles; otherwise returns all.
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Tool: download_pdf_from_drive
@@ -218,6 +241,14 @@ async def download_pdf_from_drive(
         _check_response(download_resp, "download_pdf_from_drive (content)")
         return download_resp.content, filename
 
+# ── Simple Explanation (download_pdf_from_drive) ──────────────────────────────
+# 1. Takes the Drive `file_id` and user's login token (`oauth_token`).
+# 2. First asks Google Drive what kind of file it is (`mimeType`) and its name.
+# 3. If it's a Google Slides presentation, asks Google to export it as a PDF.
+#    If it's already a PDF, downloads the raw file directly (`alt=media`).
+# 4. Keeps the PDF purely in RAM (`download_resp.content` bytes — never saved
+#    to your hard drive) and returns `(pdf_bytes, filename)`.
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Tool: ensure_study_guides_folder
@@ -268,6 +299,13 @@ async def ensure_study_guides_folder(oauth_token: str) -> str:
         )
         _check_response(create_resp, "ensure_study_guides_folder (create)")
         return create_resp.json()["id"]
+
+# ── Simple Explanation (ensure_study_guides_folder) ───────────────────────────
+# 1. Searches the user's Google Drive for a non-trashed folder named
+#    "Classroom AI Study Guides".
+# 2. If that folder already exists, returns its folder ID right away.
+# 3. If it doesn't exist yet, creates it (tagged with our `created_by_app`
+#    sticky note) and returns the new folder ID.
 
 
 # ─────────────────────────────────────────────────────────────────────────────

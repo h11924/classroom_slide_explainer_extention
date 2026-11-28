@@ -156,6 +156,15 @@ def read_pdf_bytes(pdf_bytes: bytes, filename: str = "lecture.pdf") -> PDFReadRe
         pdf_title=pdf_title,
     )
 
+# ── Simple Explanation (read_pdf_bytes) ───────────────────────────────────────
+# 1. Opens the raw PDF bytes directly in RAM using PyMuPDF (no disk files).
+# 2. Guardrails: rejects broken/empty PDFs and PDFs over 60 slides.
+# 3. Loops through every slide page:
+#      - Extracts the slide's text and strips prompt-injection tricks.
+#      - Renders the slide as a PNG picture in RAM.
+#      - Marks slides with < 80 characters as "sparse" (diagram/image slides).
+# 4. Returns a `PDFReadResult` struct containing all slides + PDF title.
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Internal Helpers
