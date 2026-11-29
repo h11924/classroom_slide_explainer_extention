@@ -78,17 +78,29 @@ def read_pdf_bytes(pdf_bytes: bytes, filename: str = "lecture.pdf") -> PDFReadRe
     """
     TOOL: read_pdf_bytes
     ─────────────────────
-    Converts raw PDF bytes into a list of SlideData objects.
+    Converts a single PDF (up to MAX_SLIDES pages) into a PDFReadResult.
+    For larger PDFs (> MAX_SLIDES), use `read_pdf_in_chunks()` to split into
+    200-page parts automatically.
+    """
+    chunks = read_pdf_in_chunks(pdf_bytes=pdf_bytes, filename=filename)
+    if len(chunks) > 1:
+        total = sum(c.total_slides for c in chunks)
+        raise PDFReadError(
+            f"This PDF has {total} slides, which exceeds the single-deck "
+            f"{settings.max_slides}-slide limit. Use read_pdf_in_chunks() to split it."
+        )
+    return chunks[0]
 
-    Args:
-        pdf_bytes: Raw binary content of the PDF file.
-        filename:  Original filename (used for the title fallback).
 
-    Returns:
-        PDFReadResult with per-slide text, PNG bytes, and flags.
+def read_pdf_in_chunks(pdf_bytes: bytes, filename: str = "lecture.pdf") -> list[PDFReadResult]:
+    """
+    TOOL: read_pdf_in_chunks
+    ─────────────────────────
+    Converts raw PDF bytes into a list of PDFReadResult chunks, each with
+    at most MAX_SLIDES (200) pages.
 
-    Raises:
-        PDFReadError: If the PDF is corrupt, empty, or exceeds MAX_SLIDES.
+    Example: A 600-page PDF is automatically split in RAM into 3 chunks
+    of 200 pages each ("Part 1/3", "Part 2/3", "Part 3/3").
     """
     # ── 1. Open PDF in memory ─────────────────────────────────────────────
     try:
@@ -100,70 +112,72 @@ def read_pdf_bytes(pdf_bytes: bytes, filename: str = "lecture.pdf") -> PDFReadRe
 
     # ── 2. Input Guardrail: empty PDF ─────────────────────────────────────
     if total_pages == 0:
+        doc.close()
         raise PDFReadError("PDF has no pages.")
 
-    # ── 3. Input Guardrail: max page cap ──────────────────────────────────
-    if total_pages > settings.max_slides:
-        raise PDFReadError(
-            f"This PDF has {total_pages} slides, which exceeds the "
-            f"{settings.max_slides}-slide limit. "
-            f"Please split the deck or use a shorter lecture PDF."
-        )
-
-    # ── 4. Extract PDF title from metadata ───────────────────────────────
+    # ── 3. Extract PDF title from metadata ───────────────────────────────
     meta = doc.metadata or {}
-    pdf_title = meta.get("title") or filename.replace(".pdf", "").replace("_", " ").strip()
+    base_title = meta.get("title") or filename.replace(".pdf", "").replace("_", " ").strip()
 
-    # ── 5. Per-slide extraction ───────────────────────────────────────────
+    # ── 4. Split into chunks of up to MAX_SLIDES (200) pages ─────────────
+    chunk_size = settings.max_slides
+    total_chunks = (total_pages + chunk_size - 1) // chunk_size
+    chunks: list[PDFReadResult] = []
+
+    for chunk_idx in range(total_chunks):
+        start_page = chunk_idx * chunk_size
+        end_page = min(start_page + chunk_size, total_pages)
+        part_title = (
+            base_title
+            if total_chunks == 1
+            else f"{base_title} (Part {chunk_idx + 1}/{total_chunks})"
+        )
+        slides = _extract_slide_range(doc, start_page, end_page)
+        chunks.append(PDFReadResult(
+            slides=slides,
+            total_slides=len(slides),
+            pdf_title=part_title,
+        ))
+
+    doc.close()
+    return chunks
+
+
+def _extract_slide_range(doc: fitz.Document, start_page: int, end_page: int) -> list[SlideData]:
+    """Extract text, sanitize injections, and render PNGs for pages [start_page, end_page)."""
     slides: list[SlideData] = []
-
-    # DPI matrix for PNG rendering: higher DPI = sharper images, larger bytes
     zoom = settings.png_dpi / 72          # 72 is PDF's base DPI
     matrix = fitz.Matrix(zoom, zoom)
 
-    for page_index in range(total_pages):
+    for page_index in range(start_page, end_page):
         page = doc[page_index]
-
-        # ── 5a. Extract text ──────────────────────────────────────────────
         raw_text = page.get_text("text").strip()
-
-        # ── 5b. Sanitize prompt injections ───────────────────────────────
         clean_text = _sanitize_injection(raw_text)
-
-        # ── 5c. Render PNG ────────────────────────────────────────────────
-        # clip=False → full page; alpha=False → no transparency (smaller file)
         pixmap = page.get_pixmap(matrix=matrix, alpha=False)
         png_bytes = pixmap.tobytes("png")
-
-        # ── 5d. Sparse-slide detection ────────────────────────────────────
         char_count = len(clean_text)
-        is_sparse = char_count < SPARSE_TEXT_THRESHOLD
 
         slides.append(SlideData(
             slide_number=page_index + 1,
             raw_text=raw_text,
             clean_text=clean_text,
             png_bytes=png_bytes,
-            is_sparse=is_sparse,
+            is_sparse=char_count < SPARSE_TEXT_THRESHOLD,
             char_count=char_count,
         ))
 
-    doc.close()
+    return slides
 
-    return PDFReadResult(
-        slides=slides,
-        total_slides=total_pages,
-        pdf_title=pdf_title,
-    )
-
-# ── Simple Explanation (read_pdf_bytes) ───────────────────────────────────────
+# ── Simple Explanation (read_pdf_bytes / read_pdf_in_chunks) ──────────────────
 # 1. Opens the raw PDF bytes directly in RAM using PyMuPDF (no disk files).
-# 2. Guardrails: rejects broken/empty PDFs and PDFs over 60 slides.
-# 3. Loops through every slide page:
+# 2. Guardrail: rejects broken or 0-page PDFs right away.
+# 3. If the PDF has > 200 pages (e.g. 600 pages), automatically splits it in
+#    RAM into 200-page parts ("Part 1/3", "Part 2/3", "Part 3/3").
+# 4. Loops through every slide page in each part:
 #      - Extracts the slide's text and strips prompt-injection tricks.
 #      - Renders the slide as a PNG picture in RAM.
 #      - Marks slides with < 80 characters as "sparse" (diagram/image slides).
-# 4. Returns a `PDFReadResult` struct containing all slides + PDF title.
+# 5. Returns a list of `PDFReadResult` structs (1 per 200-page part).
 
 
 # ─────────────────────────────────────────────────────────────────────────────

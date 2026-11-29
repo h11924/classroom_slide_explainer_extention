@@ -27,7 +27,7 @@ class Settings(BaseSettings):
     langsmith_project: str = "classroom-slide-explainer"
 
     # ── Pipeline Limits ───────────────────────────────────────────────
-    max_slides: int = 60
+    max_slides: int = 200
     slides_per_batch: int = 5
     png_dpi: int = 144
 
