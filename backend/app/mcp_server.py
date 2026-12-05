@@ -18,17 +18,20 @@ Run locally:
   uv run mcp dev app/mcp_server.py
 """
 
-import base64
 import httpx
-from mcp.server.fastmcp import FastMCP
+
+try:
+    from mcp.server.mcpserver import MCPServer as FastMCP
+except ImportError:  # pragma: no cover - fallback for mcp<2
+    from mcp.server.fastmcp import FastMCP
 
 from app.agent import generate_study_guide as _generate, GenerateResult
 from app.tools.drive_tools import (
     find_existing_study_guide as _find,
     list_study_guides as _list,
 )
-from app.tools.pdf_reader import read_pdf_bytes
-from app.tools.slide_explainer import explain_slides
+from app.tools.pdf_reader import PDFReadError, read_pdf_bytes
+from app.tools.slide_explainer import ExplainerError, explain_slides
 
 # ── Create MCP server ─────────────────────────────────────────────────────
 mcp = FastMCP(
@@ -72,6 +75,7 @@ async def generate_study_guide(file_id: str, oauth_token: str) -> dict:
         "title": result.title,
         "message": result.message,
         "slide_count": result.slide_count,
+        "parts": result.parts,
     }
 
 
@@ -180,17 +184,21 @@ async def debug_explain_pdf_url(pdf_url: str) -> dict:
         }
     """
     # Download PDF bytes
-    async with httpx.AsyncClient(timeout=60, follow_redirects=True) as client:
-        resp = await client.get(pdf_url)
-        if not resp.is_success:
-            return {"error": f"Could not download PDF: HTTP {resp.status_code}"}
-        pdf_bytes = resp.content
+    try:
+        async with httpx.AsyncClient(timeout=60, follow_redirects=True) as client:
+            resp = await client.get(pdf_url)
+            if not resp.is_success:
+                return {"error": f"Could not download PDF: HTTP {resp.status_code}"}
+            pdf_bytes = resp.content
+    except httpx.HTTPError as exc:
+        return {"error": f"Could not download PDF: {exc}"}
 
     # Read slides
-    pdf_result = read_pdf_bytes(pdf_bytes=pdf_bytes, filename="debug.pdf")
-
-    # Explain slides
-    explain_result = await explain_slides(pdf_result)
+    try:
+        pdf_result = read_pdf_bytes(pdf_bytes=pdf_bytes, filename="debug.pdf")
+        explain_result = await explain_slides(pdf_result)
+    except (PDFReadError, ExplainerError) as exc:
+        return {"error": str(exc)}
 
     # Return structured output (omit PNG bytes — too large for MCP response)
     return {
