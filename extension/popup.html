@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Classroom Slide Explainer</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Header -->
+    <header class="header">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" />
+            <path d="M8 7h8" />
+            <path d="M8 11h6" />
+          </svg>
+        </span>
+        <div>
+          <h1 class="brand-title">Slide Explainer</h1>
+          <div class="status-row">
+            <span id="health-dot" class="status-dot status-checking" aria-hidden="true"></span>
+            <span id="health-label" class="status-text">Checking backend...</span>
+          </div>
+        </div>
+      </div>
+
+      <button id="open-options-btn" class="icon-btn" type="button" aria-label="Open extension settings" title="Settings">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="3" />
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
+        </svg>
+      </button>
+    </header>
+
+    <!-- Navigation Tabs -->
+    <nav class="tabs" role="tablist" aria-label="Extension views">
+      <button id="tab-explain" class="tab-btn active" role="tab" aria-selected="true" aria-controls="panel-explain" type="button">
+        Explain
+      </button>
+      <button id="tab-history" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-history" type="button">
+        History
+      </button>
+    </nav>
+
+    <!-- Global Alert Banner -->
+    <div id="alert-box" class="alert hidden" role="alert" aria-live="polite">
+      <span id="alert-text"></span>
+    </div>
+
+    <!-- Explain Panel -->
+    <main id="panel-explain" class="panel" role="tabpanel" aria-labelledby="tab-explain">
+      <!-- Auth Gate -->
+      <section id="auth-card" class="card hidden">
+        <h2 class="card-title">Connect Google Account</h2>
+        <p class="card-desc">
+          Sign in with Google so the extension can read your Classroom/Drive lecture PDFs and save formatted Google Doc study guides.
+        </p>
+        <button id="signin-btn" class="btn btn-primary" type="button">
+          Sign in with Google
+        </button>
+      </section>
+
+      <!-- Detected Deck Card -->
+      <section id="deck-card" class="card">
+        <div class="card-header-row">
+          <span class="eyebrow">Detected Lecture</span>
+          <span id="source-badge" class="badge badge-neutral">Scanning...</span>
+        </div>
+
+        <div id="multi-select-wrap" class="field hidden">
+          <label for="slide-select" class="field-label">Select attachment on this page</label>
+          <select id="slide-select" class="select"></select>
+        </div>
+
+        <p id="detected-title" class="deck-title">Open a Google Drive PDF, Google Slides, or Classroom assignment.</p>
+        <p id="detected-id" class="deck-meta"></p>
+
+        <!-- Manual URL/ID fallback -->
+        <details class="manual-details">
+          <summary class="manual-summary">Paste Drive URL or File ID manually</summary>
+          <div class="manual-row">
+            <label for="manual-input" class="sr-only">Google Drive URL or File ID</label>
+            <input id="manual-input" class="input" type="text" placeholder="https://drive.google.com/file/d/..." />
+            <button id="manual-apply-btn" class="btn btn-secondary" type="button">Load</button>
+          </div>
+        </details>
+      </section>
+
+      <!-- Action / Status Card -->
+      <section id="action-card" class="card hidden">
+        <!-- Existing guide found -->
+        <div id="state-existing" class="state-block hidden">
+          <div class="state-pill state-pill-success">Study Guide Already Exists</div>
+          <p id="existing-title" class="state-desc"></p>
+          <a id="open-existing-link" class="btn btn-success" target="_blank" rel="noopener noreferrer">
+            Open Existing Study Guide
+          </a>
+        </div>
+
+        <!-- Ready to generate -->
+        <div id="state-new" class="state-block hidden">
+          <p class="state-desc">
+            Generates plain-English slide explanations, real-world analogies, key terms, and an exam summary with inline slide screenshots.
+          </p>
+          <button id="generate-btn" class="btn btn-primary" type="button">
+            Explain Slides with AI
+          </button>
+        </div>
+
+        <!-- Running progress -->
+        <div id="state-running" class="state-block hidden">
+          <div class="progress-header">
+            <span id="progress-stage" class="progress-stage">Starting pipeline...</span>
+            <span id="progress-pct" class="progress-pct">0%</span>
+          </div>
+          <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <div id="progress-fill" class="progress-fill"></div>
+          </div>
+          <p class="state-hint">You can close this popup — generation continues in the background.</p>
+        </div>
+
+        <!-- Completed -->
+        <div id="state-complete" class="state-block hidden">
+          <div class="state-pill state-pill-success">Study Guide Ready</div>
+          <p id="complete-summary" class="state-desc"></p>
+          <div id="parts-list" class="parts-list"></div>
+          <button id="reset-job-btn" class="btn btn-ghost" type="button">Done</button>
+        </div>
+      </section>
+    </main>
+
+    <!-- History Panel -->
+    <section id="panel-history" class="panel hidden" role="tabpanel" aria-labelledby="tab-history">
+      <div class="search-wrap">
+        <label for="history-search" class="sr-only">Search study guides</label>
+        <input id="history-search" class="input" type="search" placeholder="Search your study guides..." />
+      </div>
+      <div id="history-list" class="history-list">
+        <p class="empty-msg">Open the History tab to load your generated study guides.</p>
+      </div>
+    </section>
+  </div>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>
