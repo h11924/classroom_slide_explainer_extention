@@ -16,8 +16,9 @@ What we test here (in simple language):
 
 import os
 import pytest
-import fitz  # PyMuPDF
+import pymupdf as fitz  # PyMuPDF
 
+from app.config import settings
 from app.tools.pdf_reader import (
     read_pdf_in_chunks,
     read_pdf_bytes,
@@ -80,8 +81,9 @@ class TestReadPdfInChunks:
         assert isinstance(chunks[0], PDFReadResult)
         assert chunks[0].total_slides == 5
 
-    def test_large_pdf_splits_into_correct_chunks(self):
+    def test_large_pdf_splits_into_correct_chunks(self, monkeypatch):
         """A 250-page PDF should produce 2 chunks: 200 pages + 50 pages."""
+        monkeypatch.setattr(settings, "png_dpi", 36)
         pdf_bytes = _make_pdf_bytes(num_pages=250)
         chunks = read_pdf_in_chunks(pdf_bytes=pdf_bytes, filename="large.pdf")
 
@@ -89,16 +91,18 @@ class TestReadPdfInChunks:
         assert chunks[0].total_slides == 200
         assert chunks[1].total_slides == 50
 
-    def test_exactly_200_pages_gives_one_chunk(self):
+    def test_exactly_200_pages_gives_one_chunk(self, monkeypatch):
         """200-page PDF is right at the limit — should give exactly 1 chunk."""
+        monkeypatch.setattr(settings, "png_dpi", 36)
         pdf_bytes = _make_pdf_bytes(num_pages=200)
         chunks = read_pdf_in_chunks(pdf_bytes=pdf_bytes, filename="exact.pdf")
 
         assert len(chunks) == 1
         assert chunks[0].total_slides == 200
 
-    def test_201_pages_gives_two_chunks(self):
+    def test_201_pages_gives_two_chunks(self, monkeypatch):
         """201-page PDF just crosses the limit — should split into 200 + 1."""
+        monkeypatch.setattr(settings, "png_dpi", 36)
         pdf_bytes = _make_pdf_bytes(num_pages=201)
         chunks = read_pdf_in_chunks(pdf_bytes=pdf_bytes, filename="over_limit.pdf")
 
@@ -106,8 +110,9 @@ class TestReadPdfInChunks:
         assert chunks[0].total_slides == 200
         assert chunks[1].total_slides == 1
 
-    def test_600_pages_gives_three_chunks(self):
+    def test_600_pages_gives_three_chunks(self, monkeypatch):
         """A 600-page PDF should produce exactly 3 chunks of 200 pages each."""
+        monkeypatch.setattr(settings, "png_dpi", 36)
         pdf_bytes = _make_pdf_bytes(num_pages=600)
         chunks = read_pdf_in_chunks(pdf_bytes=pdf_bytes, filename="huge.pdf")
 
@@ -151,8 +156,9 @@ class TestReadPdfInChunks:
         slide_numbers = [s.slide_number for s in chunks[0].slides]
         assert slide_numbers == [1, 2, 3]
 
-    def test_part_titles_are_set_for_multi_chunk_pdf(self):
+    def test_part_titles_are_set_for_multi_chunk_pdf(self, monkeypatch):
         """Multi-chunk PDF should label parts as 'Title (Part 1/2)', 'Title (Part 2/2)'."""
+        monkeypatch.setattr(settings, "png_dpi", 36)
         pdf_bytes = _make_pdf_bytes(num_pages=250)
         chunks = read_pdf_in_chunks(pdf_bytes=pdf_bytes, filename="my_lecture.pdf")
 
@@ -216,8 +222,9 @@ class TestReadPdfBytes:
         assert isinstance(result, PDFReadResult)
         assert result.total_slides == 5
 
-    def test_large_pdf_raises_error(self):
+    def test_large_pdf_raises_error(self, monkeypatch):
         """read_pdf_bytes should raise PDFReadError when the PDF exceeds MAX_SLIDES."""
+        monkeypatch.setattr(settings, "png_dpi", 36)
         pdf_bytes = _make_pdf_bytes(num_pages=250)
 
         with pytest.raises(PDFReadError):
