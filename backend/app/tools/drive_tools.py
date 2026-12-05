@@ -76,9 +76,10 @@ async def find_existing_study_guide(
     we skip the entire LLM pipeline and return the existing Doc immediately.
     """
     # Drive API query using appProperties filter
+    safe_pdf_id = _escape_query_value(source_pdf_id)
     query = (
         f"appProperties has {{ key='created_by_app' and value='{APP_NAME}' }} "
-        f"and appProperties has {{ key='source_pdf_id' and value='{source_pdf_id}' }} "
+        f"and appProperties has {{ key='source_pdf_id' and value='{safe_pdf_id}' }} "
         f"and trashed=false"
     )
 
@@ -239,6 +240,8 @@ async def download_pdf_from_drive(
             )
 
         _check_response(download_resp, "download_pdf_from_drive (content)")
+        if not download_resp.content:
+            raise DriveError("[download_pdf_from_drive] Downloaded file is empty.")
         return download_resp.content, filename
 
 # ── Simple Explanation (download_pdf_from_drive) ──────────────────────────────
@@ -311,6 +314,11 @@ async def ensure_study_guides_folder(oauth_token: str) -> str:
 # ─────────────────────────────────────────────────────────────────────────────
 # Internal Helpers
 # ─────────────────────────────────────────────────────────────────────────────
+
+def _escape_query_value(value: str) -> str:
+    """Escape single quotes and backslashes for Google Drive query literals."""
+    return value.replace("\\", "\\\\").replace("'", "\\'")
+
 
 def _auth_headers(oauth_token: str) -> dict:
     """Standard Google API auth headers."""

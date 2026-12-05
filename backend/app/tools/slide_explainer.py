@@ -40,16 +40,23 @@ Why batching (not one-call-per-slide)?
   • Slide context bleeds across slides in the same batch → better coherence.
 """
 
-import base64
-import json
 import asyncio
+import base64
+import inspect
+import json
+import os
 from dataclasses import dataclass, field
+from typing import Awaitable, Callable
+
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 
 import litellm
 from langsmith import traceable
 
-from app.config import settings
+from app.config import settings, sync_llm_env_keys
 from app.tools.pdf_reader import PDFReadResult, SlideData
+
+ProgressCallback = Callable[[str, int, int], Awaitable[None] | None]
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -93,33 +100,53 @@ class ExplainerError(Exception):
 # ─────────────────────────────────────────────────────────────────────────────
 
 @traceable(name="explain_slides")
-async def explain_slides(pdf_result: PDFReadResult) -> ExplainSlidesResult:
+async def explain_slides(
+    pdf_result: PDFReadResult,
+    on_progress: ProgressCallback | None = None,
+) -> ExplainSlidesResult:
     """
     TOOL: explain_slides
     ─────────────────────
     Runs the full 3-level hierarchical RAG pipeline on extracted slide data.
 
     Args:
-        pdf_result: Output of read_pdf_bytes() — slides with text & PNG bytes.
+        pdf_result:  Output of read_pdf_bytes() — slides with text & PNG bytes.
+        on_progress: Optional callback(stage_message, completed_steps, total_steps).
 
     Returns:
         ExplainSlidesResult with deck overview, per-slide explanations, master summary.
     """
     slides = pdf_result.slides
+    if not slides:
+        raise ExplainerError("Cannot explain an empty slide deck.")
+
+    batch_size = max(1, settings.slides_per_batch)
+    total_batches = (len(slides) + batch_size - 1) // batch_size
+    total_steps = total_batches + 2  # overview + batches + master summary
+
+    await _emit_progress(on_progress, "Building lecture overview...", 0, total_steps)
 
     # ── Level 1: Deck Overview ────────────────────────────────────────────
     deck_overview = await _build_deck_overview(slides, pdf_result.pdf_title)
+    await _emit_progress(on_progress, "Explaining slides...", 1, total_steps)
 
     # ── Level 2: Batched Slide Explanations ───────────────────────────────
-    slide_explanations = await _explain_all_slides(slides, deck_overview)
+    slide_explanations = await _explain_all_slides(
+        slides, deck_overview, on_progress=on_progress, total_steps=total_steps
+    )
 
     # ── Output Guardrail: verify completeness ─────────────────────────────
     slide_explanations = await _verify_completeness(
         slides, slide_explanations, deck_overview
     )
 
+    await _emit_progress(
+        on_progress, "Writing master summary...", 1 + total_batches, total_steps
+    )
+
     # ── Level 3: Master Summary ───────────────────────────────────────────
     master_summary = await _build_master_summary(deck_overview, slide_explanations)
+    await _emit_progress(on_progress, "Explanations ready", total_steps, total_steps)
 
     return ExplainSlidesResult(
         deck_overview=deck_overview,
@@ -175,9 +202,11 @@ Respond with ONLY valid JSON in this exact format:
     )
 
     data = _parse_json(response_text, label="deck_overview")
+    if not isinstance(data, dict):
+        data = {}
     return DeckOverview(
-        course_topic=data.get("course_topic", title),
-        section_map=data.get("section_map", {}),
+        course_topic=data.get("course_topic") or title,
+        section_map=data.get("section_map") if isinstance(data.get("section_map"), dict) else {},
         key_narrative=data.get("key_narrative", ""),
     )
 
@@ -188,17 +217,26 @@ Respond with ONLY valid JSON in this exact format:
 
 @traceable(name="explain_all_slides")
 async def _explain_all_slides(
-    slides: list[SlideData], deck_overview: DeckOverview
+    slides: list[SlideData],
+    deck_overview: DeckOverview,
+    on_progress: ProgressCallback | None = None,
+    total_steps: int = 1,
 ) -> list[SlideExplanation]:
     """Split slides into batches, explain each batch, flatten results."""
 
-    batch_size = settings.slides_per_batch
+    batch_size = max(1, settings.slides_per_batch)
     batches = [slides[i : i + batch_size] for i in range(0, len(slides), batch_size)]
 
     results: list[SlideExplanation] = []
-    for batch in batches:
+    for idx, batch in enumerate(batches, start=1):
         batch_results = await _explain_batch(batch, deck_overview)
         results.extend(batch_results)
+        await _emit_progress(
+            on_progress,
+            f"Explained slides {batch[0].slide_number}–{batch[-1].slide_number} (batch {idx}/{len(batches)})",
+            1 + idx,
+            total_steps,
+        )
 
     return results
 
@@ -215,25 +253,29 @@ async def _explain_batch(
     )
     slide_ids = [s.slide_number for s in batch]
 
+    # Ask for a JSON object wrapping "slides" so response_format={"type": "json_object"}
+    # works uniformly across Gemini, OpenAI, and Groq.
     system_prompt = f"""You are an expert university tutor explaining slides to a struggling student.
 Lecture topic: {deck_overview.course_topic}
 Lecture outline: {deck_overview.key_narrative}
 
 For each slide provided, give a clear, simple explanation. Use plain English.
-Respond ONLY with valid JSON — an array of objects, one per slide, in order:
-[
-  {{
-    "slide_number": <number>,
-    "plain_explanation": "<simple 2-4 sentence explanation a 16-year-old can understand>",
-    "real_world_analogy": "<one sentence: 'Think of it like...'>",
-    "key_terms_formulas": ["<term or formula>", ...]
-  }},
-  ...
-]"""
+Respond ONLY with valid JSON in this exact object format:
+{{
+  "slides": [
+    {{
+      "slide_number": <number>,
+      "plain_explanation": "<simple 2-4 sentence explanation a 16-year-old can understand>",
+      "real_world_analogy": "<one sentence: 'Think of it like...'>",
+      "key_terms_formulas": ["<term or formula>", ...]
+    }}
+  ]
+}}"""
 
     # Build message content — add PNG images for sparse (visual) slides
-    user_content = []
-    user_content.append({"type": "text", "text": f"Explain these slides:\n\n{slide_context}"})
+    user_content: list[dict] = [
+        {"type": "text", "text": f"Explain these slides:\n\n{slide_context}"}
+    ]
 
     for s in batch:
         if s.is_sparse and s.png_bytes:
@@ -256,16 +298,36 @@ Respond ONLY with valid JSON — an array of objects, one per slide, in order:
     )
 
     data = _parse_json(response_text, label=f"batch_{slide_ids}")
+    items = _extract_slide_items(data)
+
     explanations = []
-    if isinstance(data, list):
-        for item in data:
-            explanations.append(SlideExplanation(
-                slide_number=item.get("slide_number", 0),
-                plain_explanation=item.get("plain_explanation", ""),
-                real_world_analogy=item.get("real_world_analogy", ""),
-                key_terms_formulas=item.get("key_terms_formulas", []),
-            ))
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        raw_terms = item.get("key_terms_formulas") or []
+        terms = [str(t) for t in raw_terms] if isinstance(raw_terms, list) else [str(raw_terms)]
+        explanations.append(SlideExplanation(
+            slide_number=int(item.get("slide_number", 0)),
+            plain_explanation=str(item.get("plain_explanation", "")).strip(),
+            real_world_analogy=str(item.get("real_world_analogy", "")).strip(),
+            key_terms_formulas=terms,
+        ))
     return explanations
+
+
+def _extract_slide_items(data: dict | list) -> list:
+    """Normalize either a raw list `[...]` or wrapped dict `{"slides": [...]}`."""
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        for key in ("slides", "explanations", "items", "results"):
+            val = data.get(key)
+            if isinstance(val, list):
+                return val
+        for val in data.values():
+            if isinstance(val, list):
+                return val
+    return []
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -279,18 +341,22 @@ async def _verify_completeness(
 ) -> list[SlideExplanation]:
     """
     Check every slide 1..N has a non-empty explanation.
-    If slides are missing, retry just the missing batch ONCE.
+    If slides are missing, retry just the missing slides ONCE (in batches).
     """
     explained_ids = {e.slide_number for e in explanations if e.plain_explanation}
     all_ids = {s.slide_number for s in slides}
     missing_ids = all_ids - explained_ids
 
     if not missing_ids:
-        return explanations  # All good ✓
+        explanations_sorted = sorted(explanations, key=lambda x: x.slide_number)
+        return explanations_sorted
 
-    # Retry missing slides once
     missing_slides = [s for s in slides if s.slide_number in missing_ids]
-    retry_results = await _explain_batch(missing_slides, deck_overview)
+    batch_size = max(1, settings.slides_per_batch)
+    retry_results: list[SlideExplanation] = []
+    for i in range(0, len(missing_slides), batch_size):
+        chunk = missing_slides[i : i + batch_size]
+        retry_results.extend(await _explain_batch(chunk, deck_overview))
 
     # Merge retried results
     retry_map = {e.slide_number: e for e in retry_results}
@@ -300,7 +366,6 @@ async def _verify_completeness(
             merged.append(retry_map[e.slide_number])
         else:
             merged.append(e)
-    # Add any new slides from retry that weren't in the original list
     existing_ids = {e.slide_number for e in merged}
     for e in retry_results:
         if e.slide_number not in existing_ids:
@@ -350,9 +415,12 @@ Respond ONLY with valid JSON:
     )
 
     data = _parse_json(response_text, label="master_summary")
+    if not isinstance(data, dict):
+        data = {}
+    takeaways = data.get("exam_takeaways") or []
     return MasterSummary(
         big_picture=data.get("big_picture", ""),
-        exam_takeaways=data.get("exam_takeaways", []),
+        exam_takeaways=[str(t) for t in takeaways] if isinstance(takeaways, list) else [str(takeaways)],
     )
 
 
@@ -365,7 +433,8 @@ async def _llm_call(messages: list[dict], label: str = "") -> str:
     Call LiteLLM with the primary model; fall back to fallback_model on 429/5xx.
     Returns the raw text content of the first response choice.
     """
-    models_to_try = [settings.primary_model, settings.fallback_model]
+    sync_llm_env_keys(settings)
+    models_to_try = [m for m in (settings.primary_model, settings.fallback_model) if m]
 
     for attempt, model in enumerate(models_to_try):
         try:
@@ -379,7 +448,6 @@ async def _llm_call(messages: list[dict], label: str = "") -> str:
             return response.choices[0].message.content or ""
         except litellm.RateLimitError as e:
             if attempt < len(models_to_try) - 1:
-                # Try next model
                 continue
             raise ExplainerError(f"All models rate-limited for '{label}': {e}") from e
         except litellm.ServiceUnavailableError as e:
@@ -395,7 +463,6 @@ async def _llm_call(messages: list[dict], label: str = "") -> str:
 
 def _parse_json(text: str, label: str = "") -> dict | list:
     """Parse JSON from LLM response, handling markdown code fences."""
-    # Strip markdown code fences if present (```json ... ```)
     cleaned = text.strip()
     if cleaned.startswith("```"):
         cleaned = cleaned.split("\n", 1)[-1]  # Drop first line (```json)
@@ -407,3 +474,17 @@ def _parse_json(text: str, label: str = "") -> dict | list:
         raise ExplainerError(
             f"LLM returned invalid JSON for '{label}': {e}\nRaw: {text[:300]}"
         ) from e
+
+
+async def _emit_progress(
+    on_progress: ProgressCallback | None,
+    message: str,
+    completed: int,
+    total: int,
+) -> None:
+    """Invoke optional sync or async progress callback safely."""
+    if on_progress is None:
+        return
+    res = on_progress(message, completed, total)
+    if inspect.isawaitable(res):
+        await res

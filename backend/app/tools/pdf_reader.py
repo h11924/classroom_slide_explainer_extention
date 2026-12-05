@@ -21,11 +21,10 @@ Why PyMuPDF?
   • get_text() gives us clean per-page text; get_pixmap() renders PNGs at any DPI.
 """
 
-import io
 import re
 from dataclasses import dataclass, field
 
-import fitz  # PyMuPDF
+import pymupdf  # PyMuPDF
 
 from app.config import settings
 
@@ -104,7 +103,7 @@ def read_pdf_in_chunks(pdf_bytes: bytes, filename: str = "lecture.pdf") -> list[
     """
     # ── 1. Open PDF in memory ─────────────────────────────────────────────
     try:
-        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
     except Exception as exc:
         raise PDFReadError(f"Cannot open PDF — file may be corrupt: {exc}") from exc
 
@@ -117,7 +116,9 @@ def read_pdf_in_chunks(pdf_bytes: bytes, filename: str = "lecture.pdf") -> list[
 
     # ── 3. Extract PDF title from metadata ───────────────────────────────
     meta = doc.metadata or {}
-    base_title = meta.get("title") or filename.replace(".pdf", "").replace("_", " ").strip()
+    meta_title = (meta.get("title") or "").strip()
+    clean_filename = re.sub(r"\.pdf$", "", filename, flags=re.I).replace("_", " ").strip()
+    base_title = meta_title or clean_filename or "Lecture"
 
     # ── 4. Split into chunks of up to MAX_SLIDES (200) pages ─────────────
     chunk_size = settings.max_slides
@@ -143,11 +144,11 @@ def read_pdf_in_chunks(pdf_bytes: bytes, filename: str = "lecture.pdf") -> list[
     return chunks
 
 
-def _extract_slide_range(doc: fitz.Document, start_page: int, end_page: int) -> list[SlideData]:
+def _extract_slide_range(doc: pymupdf.Document, start_page: int, end_page: int) -> list[SlideData]:
     """Extract text, sanitize injections, and render PNGs for pages [start_page, end_page)."""
     slides: list[SlideData] = []
     zoom = settings.png_dpi / 72          # 72 is PDF's base DPI
-    matrix = fitz.Matrix(zoom, zoom)
+    matrix = pymupdf.Matrix(zoom, zoom)
 
     for page_index in range(start_page, end_page):
         page = doc[page_index]
