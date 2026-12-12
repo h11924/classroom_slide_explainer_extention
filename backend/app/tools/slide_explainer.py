@@ -53,6 +53,8 @@ os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 import litellm
 from langsmith import traceable
 
+litellm.drop_params = True
+
 from app.config import settings, sync_llm_env_keys
 from app.tools.pdf_reader import PDFReadResult, SlideData
 

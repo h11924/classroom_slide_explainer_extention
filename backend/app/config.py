@@ -30,7 +30,7 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     openai_api_key: str = ""
     groq_api_key: str = ""
-    primary_model: str = "gemini/gemini-1.5-flash-latest"
+    primary_model: str = "gemini/gemini-3.5-flash-lite"
     fallback_model: str = "groq/llama-3.3-70b-versatile"
 
     # ── LangSmith ────────────────────────────────────────────────────
